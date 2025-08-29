@@ -138,6 +138,7 @@ class CambridgeComplaintMap {
     setupEventListeners() {
         this.elements.complaintType.addEventListener('change', () => {
             this.filterAndDisplayData();
+            this.updateLegendSelection(this.elements.complaintType.value);
         });
         
         this.elements.startDate.addEventListener('change', () => {
@@ -155,6 +156,17 @@ class CambridgeComplaintMap {
         // Map event listeners
         this.map.on('zoomend', () => {
             this.updateMarkerVisibility();
+        });
+        
+        // Legend item click listeners
+        const legendItems = document.querySelectorAll('.legend-item');
+        legendItems.forEach(item => {
+            item.addEventListener('click', () => {
+                const type = item.dataset.type;
+                this.elements.complaintType.value = type;
+                this.filterAndDisplayData();
+                this.updateLegendSelection(type);
+            });
         });
     }
     
@@ -277,6 +289,34 @@ class CambridgeComplaintMap {
     }
     
     /**
+     * Aggregate data points by location for density visualization
+     */
+    aggregateData(data) {
+        const aggregated = {};
+        
+        data.forEach(complaint => {
+            // Round coordinates to group nearby points (about 100m precision)
+            const latKey = Math.round(complaint.lat * 1000) / 1000;
+            const lngKey = Math.round(complaint.lng * 1000) / 1000;
+            const key = `${latKey}_${lngKey}`;
+            
+            if (!aggregated[key]) {
+                aggregated[key] = {
+                    lat: latKey,
+                    lng: lngKey,
+                    count: 0,
+                    types: {}
+                };
+            }
+            
+            aggregated[key].count++;
+            aggregated[key].types[complaint.type] = (aggregated[key].types[complaint.type] || 0) + 1;
+        });
+        
+        return Object.values(aggregated);
+    }
+    
+    /**
      * Load initial data and display
      */
     async loadInitialData() {
@@ -321,15 +361,30 @@ class CambridgeComplaintMap {
      * Display markers on map
      */
     displayMarkers(data) {
+        const aggregated = this.aggregateData(data);
+        this.displayBubbles(aggregated);
+    }
+    
+    /**
+     * Display bubble markers for aggregated data
+     */
+    displayBubbles(aggregated) {
         // Clear existing markers
         this.markerLayer.clearLayers();
         this.markers = [];
         
-        data.forEach(complaint => {
-            const marker = this.createMarker(complaint);
-            if (marker) {
-                this.markers.push(marker);
-                this.markerLayer.addLayer(marker);
+        if (aggregated.length === 0) return;
+        
+        // Calculate min and max counts for proportional sizing
+        const counts = aggregated.map(agg => agg.count);
+        const minCount = Math.min(...counts);
+        const maxCount = Math.max(...counts);
+        
+        aggregated.forEach(agg => {
+            const bubble = this.createBubble(agg, minCount, maxCount);
+            if (bubble) {
+                this.markers.push(bubble);
+                this.markerLayer.addLayer(bubble);
             }
         });
     }
@@ -381,6 +436,47 @@ class CambridgeComplaintMap {
     }
     
     /**
+     * Create bubble marker for aggregated data
+     */
+    createBubble(agg, minCount, maxCount) {
+        try {
+            // Determine dominant complaint type for color
+            const dominantType = Object.keys(agg.types).reduce((a, b) => agg.types[a] > agg.types[b] ? a : b);
+            const config = this.complaintTypes[dominantType] || { color: '#3498db', name: 'Mixed' };
+            
+            // Calculate radius proportionally (20px min to 80px max)
+            let radius;
+            if (maxCount === minCount) {
+                radius = 50; // Midpoint if all counts are equal
+            } else {
+                radius = 20 + ((agg.count - minCount) / (maxCount - minCount)) * 60;
+            }
+            
+            const bubble = L.circleMarker([agg.lat, agg.lng], {
+                color: config.color,
+                fillColor: config.color,
+                fillOpacity: 0.7,
+                radius: radius,
+                weight: 2,
+                opacity: 1
+            }).bindPopup(this.createBubblePopup(agg), {
+                maxWidth: 300,
+                className: 'complaint-popup'
+            });
+            
+            // Add click event
+            bubble.on('click', () => {
+                this.onBubbleClick(agg);
+            });
+            
+            return bubble;
+        } catch (error) {
+            console.error('Error creating bubble:', error);
+            return null;
+        }
+    }
+    
+    /**
      * Create popup content for marker
      */
     createPopupContent(complaint) {
@@ -415,6 +511,38 @@ class CambridgeComplaintMap {
     }
     
     /**
+     * Create popup content for bubble marker
+     */
+    createBubblePopup(agg) {
+        const dominantType = Object.keys(agg.types).reduce((a, b) => agg.types[a] > agg.types[b] ? a : b);
+        const config = this.complaintTypes[dominantType] || { color: '#3498db', name: 'Mixed', icon: 'fa-map-marker-alt' };
+        
+        const typesList = Object.entries(agg.types)
+            .map(([type, count]) => `<li>${this.complaintTypes[type]?.name || type}: ${count}</li>`)
+            .join('');
+        
+        return `
+            <div class="complaint-popup">
+                <h4>
+                    <i class="fas ${config.icon}" style="color: ${config.color};"></i>
+                    Density Area
+                </h4>
+                <div class="popup-details">
+                    <div class="popup-detail">
+                        <strong>Total Complaints:</strong> ${agg.count}
+                    </div>
+                    <div class="popup-detail">
+                        <strong>Breakdown:</strong>
+                        <ul style="margin: 5px 0; padding-left: 20px;">
+                            ${typesList}
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        `;
+    }
+    
+    /**
      * Get color for status
      */
     getStatusColor(status) {
@@ -436,17 +564,23 @@ class CambridgeComplaintMap {
     }
     
     /**
+     * Handle bubble click
+     */
+    onBubbleClick(agg) {
+        console.log('Bubble clicked:', agg);
+        // Additional bubble click functionality can be added here
+    }
+    
+    /**
      * Update marker visibility based on zoom level
      */
-    updateMarkerVisibility() {
-        const zoom = this.map.getZoom();
-        const shouldShowMarkers = zoom >= 12;
-        
-        this.markers.forEach(marker => {
-            if (shouldShowMarkers) {
-                marker.getElement()?.classList.remove('hidden');
+    updateLegendSelection(selectedType) {
+        const legendItems = document.querySelectorAll('.legend-item');
+        legendItems.forEach(item => {
+            if (item.dataset.type === selectedType) {
+                item.classList.add('selected');
             } else {
-                marker.getElement()?.classList.add('hidden');
+                item.classList.remove('selected');
             }
         });
     }

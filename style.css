@@ -196,6 +196,16 @@ body {
     color: #555;
 }
 
+.legend-item:hover {
+    background-color: rgba(0,0,0,0.05);
+    cursor: pointer;
+}
+
+.legend-item.selected {
+    background-color: rgba(102, 126, 234, 0.1);
+    border-radius: 4px;
+}
+
 /* Stats Panel */
 .stats-panel {
     position: absolute;
